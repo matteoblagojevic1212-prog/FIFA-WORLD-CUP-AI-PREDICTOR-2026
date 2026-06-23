@@ -12,12 +12,15 @@ Features:
 """
 
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, scrolledtext
+import csv
+import json
 import math
 import random
 from datetime import datetime, timedelta
 from dataclasses import dataclass
-from typing import List, Dict, Tuple
+from typing import List, Dict, Tuple, Optional
+import os
 
 # ============================================================================
 # DATA MODELS
@@ -163,6 +166,7 @@ TRANSLATIONS = {
         'analyzing': 'Analysiere Spiel...',
         'disclaimer': 'Vorhersagen auf statistischer Analyse. Spielen Sie verantwortungsbewusst.',
     },
+
     'fr': {
         'title': 'Prédicteur Coupe du Monde 2026',
         'subtitle': 'Analyse par IA',
@@ -258,11 +262,13 @@ WC_2026_GROUPS = {
     'H': ['Argentina', 'Poland', 'Nigeria', 'Tunisia'],
 }
 
+# Historical World Cup titles (for experience weighting)
 WC_TITLES = {
     'Brazil': 5, 'Germany': 4, 'Italy': 4, 'Argentina': 3, 'France': 2,
     'Uruguay': 2, 'Spain': 1, 'England': 1,
 }
 
+# Sample FIFA rankings (approximate)
 FIFA_RANKINGS = {
     'Argentina': 1, 'France': 2, 'Brazil': 3, 'England': 4, 'Belgium': 5,
     'Netherlands': 6, 'Portugal': 7, 'Spain': 8, 'Italy': 9, 'Croatia': 10,
@@ -295,6 +301,7 @@ class PredictionEngine:
                     group=group,
                     fifa_ranking=FIFA_RANKINGS.get(team_name, 50)
                 )
+                # Simulate team statistics
                 team.stats.world_cup_titles = WC_TITLES.get(team_name, 0)
                 team.stats.world_cup_appearances = 5 + team.stats.world_cup_titles * 2
                 team.stats.total_matches = 100 + random.randint(0, 50)
@@ -324,32 +331,41 @@ class PredictionEngine:
         if not home or not away:
             return Prediction()
         
+        # Calculate team strengths
         home_strength = self._calculate_team_strength(home)
         away_strength = self._calculate_team_strength(away)
+        
+        # Calculate probabilities
         strength_diff = home_strength - away_strength
         
+        # Win/Draw/Lose probabilities
         win_prob = 30.0 + (strength_diff * 40.0)
         lose_prob = 30.0 - (strength_diff * 40.0)
         draw_prob = 100.0 - win_prob - lose_prob
         
+        # Normalize
         total = win_prob + draw_prob + lose_prob
         win_prob = max(5.0, min(85.0, (win_prob / total) * 100))
         lose_prob = max(5.0, min(85.0, (lose_prob / total) * 100))
         draw_prob = 100.0 - win_prob - lose_prob
         
+        # Expected goals
         base_goals = 1.3
         home_xg = base_goals * (0.5 + home_strength) * (2.0 - away_strength * 0.5)
         away_xg = base_goals * (0.5 + away_strength) * (2.0 - home_strength * 0.5)
         home_xg = min(home_xg, 3.5)
         away_xg = min(away_xg, 3.5)
         
+        # Most likely scores (using Poisson)
         scores = self._calculate_score_probabilities(home_xg, away_xg)
         
+        # Betting insights
         total_xg = home_xg + away_xg
         over_25 = self._poisson_over_goals(total_xg, 2.5)
         under_25 = 100.0 - over_25
         btts = (1.0 - self._poisson_prob(0, home_xg)) * (1.0 - self._poisson_prob(0, away_xg)) * 100
         
+        # Confidence
         confidence = 50.0 + abs(strength_diff) * 30.0 + (home.stats.world_cup_titles + away.stats.world_cup_titles) * 5
         confidence = min(confidence, 95.0)
         
@@ -365,19 +381,24 @@ class PredictionEngine:
             both_teams_score=btts,
             confidence=confidence
         )
+
     
     def _calculate_team_strength(self, team: Team) -> float:
         """Calculate overall team strength (0-1 scale)"""
         strength = 0.0
         
+        # FIFA ranking component
         if team.fifa_ranking > 0:
             strength += (48 - team.fifa_ranking) / 48.0 * 0.30
         
+        # Win rate
         strength += team.stats.win_rate * 0.25
         
+        # World Cup experience
         wc_exp = min(team.stats.world_cup_titles * 0.10 + team.stats.world_cup_appearances * 0.02, 0.25)
         strength += wc_exp
         
+        # Recent form
         recent_wins = team.stats.recent_form[:10].count('W')
         form_score = recent_wins / 10.0
         strength += form_score * 0.20
@@ -427,6 +448,7 @@ class WorldCupPredictorApp:
         self.root.geometry('900x700')
         self.root.configure(bg='#1e1e1e')
         
+        # Configure style
         style = ttk.Style()
         style.theme_use('clam')
         style.configure('TFrame', background='#1e1e1e')
@@ -436,15 +458,18 @@ class WorldCupPredictorApp:
         style.configure('TButton', font=('Segoe UI', 10))
         style.map('TButton', background=[('active', '#106ebe')])
         
+        # Main container
         main_frame = ttk.Frame(self.root)
         main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
         
+        # Header
         header_frame = ttk.Frame(main_frame)
         header_frame.pack(fill=tk.X, pady=(0, 20))
         
         title_label = ttk.Label(header_frame, text='🏆 ' + self.tr('title'), style='Title.TLabel')
         title_label.pack(side=tk.LEFT)
         
+        # Language selector
         lang_frame = ttk.Frame(header_frame)
         lang_frame.pack(side=tk.RIGHT)
         
@@ -467,21 +492,26 @@ class WorldCupPredictorApp:
         lang_dropdown.bind('<<ComboboxSelected>>', self.change_language)
         self.lang_map = {l[0]: l[1] for l in languages}
         
+        # Notebook for tabs
         notebook = ttk.Notebook(main_frame)
         notebook.pack(fill=tk.BOTH, expand=True)
         
+        # Tab 1: Groups
         groups_frame = ttk.Frame(notebook)
         notebook.add(groups_frame, text='▪ ' + self.tr('groups'))
         self.create_groups_tab(groups_frame)
         
+        # Tab 2: Next Games
         games_frame = ttk.Frame(notebook)
         notebook.add(games_frame, text='⚽ ' + self.tr('next_games'))
         self.create_games_tab(games_frame)
         
+        # Tab 3: History
         history_frame = ttk.Frame(notebook)
         notebook.add(history_frame, text='📜 ' + self.tr('history'))
         self.create_history_tab(history_frame)
         
+        # Store notebook reference
         self.notebook = notebook
     
     def create_groups_tab(self, parent):
@@ -498,6 +528,7 @@ class WorldCupPredictorApp:
         canvas.create_window((0, 0), window=scrollable_frame, anchor='nw')
         canvas.configure(yscrollcommand=scrollbar.set)
         
+        # Create groups display (2x4 grid)
         for i, (group_name, teams) in enumerate(WC_2026_GROUPS.items()):
             row = i // 2
             col = i % 2
@@ -505,11 +536,13 @@ class WorldCupPredictorApp:
             group_frame = tk.Frame(scrollable_frame, bg='#2d2d30', relief=tk.RAISED, bd=2)
             group_frame.grid(row=row, column=col, padx=10, pady=10, sticky='nsew')
             
+            # Group header
             header = tk.Label(group_frame, text=f"{self.tr('group')} {group_name}",
                             bg='#0078d4', fg='white', font=('Segoe UI', 14, 'bold'),
                             pady=10)
             header.pack(fill=tk.X)
             
+            # Teams
             for j, team in enumerate(teams, 1):
                 team_label = tk.Label(group_frame, text=f"{j}. {team}",
                                      bg='#2d2d30', fg='#ffffff', 
@@ -518,15 +551,19 @@ class WorldCupPredictorApp:
         
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
     
     def create_games_tab(self, parent):
         """Create next games tab"""
+        # Title
         title = ttk.Label(parent, text=self.tr('next_games'), style='Header.TLabel')
         title.pack(pady=20)
         
+        # Instruction
         instruction = ttk.Label(parent, text=self.tr('select_match'))
         instruction.pack(pady=10)
         
+        # Scrollable match list
         canvas = tk.Canvas(parent, bg='#1e1e1e', highlightthickness=0)
         scrollbar = ttk.Scrollbar(parent, orient='vertical', command=canvas.yview)
         matches_frame = ttk.Frame(canvas)
@@ -539,6 +576,7 @@ class WorldCupPredictorApp:
         canvas.create_window((0, 0), window=matches_frame, anchor='nw')
         canvas.configure(yscrollcommand=scrollbar.set)
         
+        # Generate sample matches
         self.matches = self._generate_sample_matches()
         
         for match in self.matches:
@@ -550,8 +588,9 @@ class WorldCupPredictorApp:
     def _generate_sample_matches(self) -> List[Match]:
         """Generate sample World Cup matches"""
         matches = []
-        base_date = datetime.now() + timedelta(days=100)
+        base_date = datetime.now() + timedelta(days=100)  # ~3 months from now
         
+        # Generate some group stage matches
         for i, (group_name, teams) in enumerate(list(WC_2026_GROUPS.items())[:4]):
             match_date = base_date + timedelta(days=i)
             if len(teams) >= 2:
@@ -571,15 +610,18 @@ class WorldCupPredictorApp:
         item_frame = tk.Frame(parent, bg='#2d2d30', relief=tk.RAISED, bd=1)
         item_frame.pack(fill=tk.X, pady=5, padx=5)
         
+        # Match info
         info_frame = tk.Frame(item_frame, bg='#2d2d30')
         info_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=15, pady=10)
         
+        # Teams
         teams_label = tk.Label(info_frame, 
                               text=f"{match.home_team} {self.tr('vs')} {match.away_team}",
                               bg='#2d2d30', fg='#ffffff', 
                               font=('Segoe UI', 13, 'bold'))
         teams_label.pack(anchor='w')
         
+        # Date and phase
         date_str = match.date.strftime('%B %d, %Y - %H:%M')
         details_label = tk.Label(info_frame,
                                 text=f"{date_str} • {match.phase} • {self.tr('group')} {match.group}",
@@ -587,6 +629,7 @@ class WorldCupPredictorApp:
                                 font=('Segoe UI', 9))
         details_label.pack(anchor='w')
         
+        # Analyze button
         btn_frame = tk.Frame(item_frame, bg='#2d2d30')
         btn_frame.pack(side=tk.RIGHT, padx=15)
         
@@ -601,37 +644,4 @@ class WorldCupPredictorApp:
     def create_history_tab(self, parent):
         """Create history tab"""
         title = ttk.Label(parent, text=self.tr('history'), style='Header.TLabel')
-        title.pack(pady=20)
-        
-        message = ttk.Label(parent, text="No analysis history yet.
-Analyze some matches to see them here!")
-        message.pack(expand=True)
-    
-    def analyze_match(self, match: Match):
-        """Analyze a match and show prediction"""
-        loading_window = tk.Toplevel(self.root)
-        loading_window.title(self.tr('analyzing'))
-        loading_window.geometry('300x100')
-        loading_window.configure(bg='#1e1e1e')
-        
-        msg = tk.Label(loading_window, text=self.tr('analyzing'),
-                      bg='#1e1e1e', fg='#ffffff', font=('Segoe UI', 12))
-        msg.pack(expand=True)
-        
-        loading_window.update()
-        
-        prediction = self.engine.predict_match(match.home_team, match.away_team)
-        
-        loading_window.destroy()
-        
-        self.show_prediction_dialog(match, prediction)
-    
-    def show_prediction_dialog(self, match: Match, prediction: Prediction):
-        """Show prediction results in a dialog"""
-        dialog = tk.Toplevel(self.root)
-        dialog.title(f"{match.home_team} {self.tr('vs')} {match.away_team}")
-        dialog.geometry('700x800')
-        dialog.configure(bg='#1e1e1e')
-        
-        dialog.transient(self.
-
+        title
